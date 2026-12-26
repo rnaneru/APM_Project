@@ -1,0 +1,251 @@
+# Отчёт: управление производительностью vacancy-parser
+
+Итоговое задание по дисциплине «Управление производительностью приложений».
+База — проект `vacancy-parser` (многопоточный парсер вакансий hh.ru, Spring Boot 3.5.16, Java 21+).
+
+## 1. Стенд и инструменты
+
+| Инструмент | Версия | Назначение |
+|---|---|---|
+| JDK | 25.0.5 (Red Hat OpenJDK), target Java 21 | запуск приложения |
+| Micrometer + Prometheus registry | Spring Boot Actuator 3.5.16 | метрики приложения |
+| Prometheus | v3.4.1 (Docker) | сбор метрик, интервал 5 с |
+| Grafana | 12.1.0 (Docker) | дашборд «Vacancy Parser — Performance» |
+| VisualVM | 2.1.10 | CPU/heap-профилирование, thread/heap dumps |
+| Apache JMeter | 5.6.3 | нагрузочное тестирование |
+| JMH | 1.37 | микробенчмарки реализаций парсинга |
+| OpenTelemetry + Jaeger | micrometer-tracing-bridge-otel, all-in-one 1.62.0 | распределённый трейсинг |
+
+Инфраструктура поднимается одной командой: `cd infra && docker compose up -d`
+(подробности — `infra/README.md`). Prometheus скребёт `host.docker.internal:8080/actuator/prometheus`.
+
+## 2. Шаг 1. Метрики Micrometer + Prometheus
+
+Добавлены зависимости `spring-boot-starter-actuator` и `micrometer-registry-prometheus`.
+Кастомные метрики (`metrics/ParseMetrics.java`):
+
+| Метрика | Тип | Теги | Смысл |
+|---|---|---|---|
+| `parse.duration` | Timer (histogram, p50/p95/p99) | `mode`, `status` | время выполнения парсинга |
+| `parse.success.total` | Counter | `mode` | успешные парсинги |
+| `parse.errors.total` | Counter | `mode` | ошибочные парсинги |
+| `vacancies.saved.total` | Counter | `operation=created/updated` | записи, попавшие в БД |
+| `executor_*` | Gauges | `name=hhParserExecutor` | состояние пула парсера |
+
+Встраивание: `ParseJobService.runJob` (время/статус в `finally`), `VacancyIngestionService.saveAll`
+(счётчики записей после коммита транзакции). Плюс стандартные метрики Boot:
+`http.server.requests` (с percentile-histogram), `jvm.*`, `process.*`, `hikaricp.*`.
+
+Настройки в `application.properties`:
+
+```properties
+management.endpoints.web.exposure.include=health,info,metrics,prometheus
+management.metrics.tags.application=vacancy-parser
+management.metrics.distribution.percentiles-histogram.http.server.requests=true
+```
+
+Проверка: `curl -s localhost:8080/actuator/prometheus | grep parse_`.
+
+## 3. Шаг 2. Профилирование и нагрузка
+
+### Нагрузочный стенд (профиль `loadtest`)
+
+Живой hh.ru не подходит для воспроизводимой нагрузки (сеть, антибот, бан IP), поэтому
+добавлен локальный stub: `stub/HhStubController` отдаёт RSS и HTML-страницы вакансий
+в тех же форматах, что hh.ru (`data-qa`-атрибуты, CDATA-описания), данные детерминированы
+(`stub/StubVacancyData`). URL переключаются свойствами `app.parser.rss-base-url` /
+`app.parser.vacancy-base-url`. `LoadtestDataSeeder` наполняет БД 10 000 вакансий при старте.
+
+Запуск: `./scripts/run-with-gc-log.sh loadtest <метка>` (jar + `-Xms512m -Xmx512m -XX:+UseG1GC -Xlog:gc*`).
+
+### JMeter
+
+План `jmeter/vacancy-load.jmx`: группа **Readers** (20 потоков: `/answer` с пагинацией,
+фильтрами и поиском, `/api/stats`, `/api/vacancies/top`, `/api/vacancies/{id}`) и группа
+**Parsers** (3 потока: `POST /api/parse/run-sync` против stub, пауза 500 мс).
+Запуск: `./scripts/run-jmeter.sh <метка> [threads] [duration]` — CLI-режим, на выходе
+`results.jtl` (CSV) и HTML-отчёт `report/index.html`.
+
+### VisualVM
+
+Инструкция и чек-лист снятых артефактов — `docs/visualvm.md`
+(Monitor, CPU Sampler + snapshot, thread dump, heap dump).
+
+### JMH
+
+`src/test/java/.../benchmark/ParsingImplementationsBenchmark.java`: обработка пачки
+RSS-элементов (повторный разбор зарплаты `SalaryParser` + слияние с деталями) тремя
+реализациями — `for`, `Stream`, `parallelStream`; размеры пачки 20 / 200 / 2000.
+Запуск: `./scripts/run-jmh.sh <метка>`.
+
+**Результаты JMH (до оптимизации):**
+
+| Реализация | batchSize | Среднее, мкс/оп | Погрешность |
+|---|---:|---:|---:|
+| for | 20 | 15,0 | ± 0,2 |
+| for | 200 | 139,8 | ± 3,1 |
+| for | 2000 | 1302,5 | ± 36,8 |
+| Stream | 20 | 15,7 | ± 0,4 |
+| Stream | 200 | 155,7 | ± 3,2 |
+| Stream | 2000 | 1265,4 | ± 52,1 |
+| parallelStream | 20 | 7,9 | ± 0,3 |
+| parallelStream | 200 | 35,5 | ± 1,7 |
+| parallelStream | 2000 | 243,7 | ± 11,3 |
+
+Вывод: на CPU-ёмкой поэлементной обработке (разбор зарплаты + слияние с деталями)
+`parallelStream` выигрывает уже на пачке из 20 элементов (~2x) и даёт ~5,3x на 2000
+элементах за счёт утилизации всех ядер. `for` и `Stream` практически идентичны —
+накладные расходы стрима на простых операциях пренебрежимы. Для пачек ≤ 20 в
+реальном парсере (ограничение `max-details=20`) выигрыш параллелизма невелик и
+съедается координацией, поэтому в горячем пути запросов parallelStream был убран
+(см. шаг 4), а для парсинга оставлен режим виртуальных потоков.
+
+## 4. Шаг 3. Анализ памяти и GC
+
+Условия: `-Xms512m -Xmx512m -XX:+UseG1GC -Xlog:gc*`, профиль `loadtest`
+(10 000 вакансий в H2), нагрузка JMeter 20 читателей + 3 парсера, 120 с.
+Сводки: `scripts/gc-summary.py`, логи `logs/gc-before.log`, `logs/gc-after.log`.
+
+| Показатель | До | После |
+|---|---:|---:|
+| Young GC (пауз) | 2570 | 3080 |
+| Full GC (пауз) | **115** | **1** |
+| Remark / Cleanup | 308 / 306 | 14 / 14 |
+| Суммарное время пауз | **31,6 с** | **7,3 с** |
+| Максимальная пауза | 64,5 мс | 48,2 мс |
+| Обработано запросов за прогон | 44 887 | 98 205 |
+
+До оптимизации каждый HTTP-запрос материализовал всю таблицу (10 000 сущностей),
+что давало огромный allocation rate: heap «пила» от ~7 МБ до 227 МБ между сборками,
+G1 не успевал эвакуировать регионы и срывался в **Full GC** (115 раз за ~3 минуты).
+После оптимизации на запрос загружается только страница (≤ 20 строк): Full GC исчез,
+суммарные паузы упали в 4,3 раза при вдвое большем числе обработанных запросов.
+
+Кто занимает память (jcmd GC.class_histogram под нагрузкой, `docs/class-histogram-*.txt`):
+
+- **До**: 76 102 экземпляров `Vacancy` (6,7 МБ) при 10 000 строк в таблице —
+  ~7,6x дублирование из-за параллельных `findAll()`; 304 532 `Instant`,
+  130 767 `Double`, ~42 700 записей Hibernate persistence context.
+- **После**: `Vacancy` не входит даже в топ-17 классов; в топе — буферы H2
+  и строки ответов. Количество потоков `ForkJoinPool.commonPool` под нагрузкой:
+  15 → 0 (parallelStream убран из пути запроса).
+
+Thread dumps под нагрузкой: `docs/threaddump-before.txt`, `docs/threaddump-after.txt`;
+heap dump после оптимизации: `logs/heapdump-after.hprof` (анализ в VisualVM,
+инструкция — `docs/visualvm.md`).
+
+## 5. Шаг 4. Найденные и исправленные проблемы
+
+### 5.1. Полная материализация таблицы на каждый запрос (главная деградация)
+
+**Было**: `VacancyQueryService.find()` и `findTop()` вызывали `repository.findAll()`,
+затем фильтровали, сортировали и пагинировали в памяти через `parallelStream`.
+`StatsService.computeStats()` тоже читал всю таблицу и гонял по ней четыре
+`parallelStream`. При 10 000 строк и 20 параллельных читателях это давало
+76 тыс. живых сущностей в heap и 115 Full GC за прогон.
+
+**Стало**:
+- `VacancyRepository.search(...)` — JPQL-запрос с фильтрами (city, minSalary, search)
+  и `Pageable`: фильтрация, сортировка (`ORDER BY ... NULLS LAST`, для зарплаты —
+  `COALESCE(CASE ... GREATEST ... END, sentinel)`) и пагинация
+  (`OFFSET ... FETCH FIRST ... ROWS ONLY`) выполняются в БД;
+- `findTop()` — `findTopByPublishedAt(Pageable)` с `ORDER BY publishedAt DESC NULLS LAST`;
+- `StatsService` — агрегаты в БД: `GROUP BY TRIM(city/company)`, нативный
+  `COUNT/AVG/MIN/MAX` по эффективной зарплате; в память грузится только колонка
+  `keySkills` (проекция) для разбиения навыков по запятым. Кэш под
+  `ReentrantReadWriteLock` сохранён.
+
+Эффективная зарплата `max(salaryFrom, salaryTo)` и семантика «без зарплаты — в конец
+списка / не проходит minSalary» сохранены; поведение покрыто тестами
+`VacancyQueryServiceTest` (8 тестов) и `StatsServiceTest` (3 теста).
+
+### 5.2. N+1 запросы
+
+Проверено: upsert в `VacancyIngestionService.saveAll` уже батчевый — один
+`findAllByExternalIdIn(...)` на пачку вместо `findByExternalId` на каждую вакансию,
+запись через `saveAll` с `hibernate.jdbc.batch_size=50`. N+1 отсутствует by design;
+в отчётных SQL-логах видно один SELECT существующих + пакетные INSERT/UPDATE.
+Дополнительная оптимизация не потребовалась.
+
+### 5.3. Индексы
+
+В `Vacancy` уже объявлены `idx_vacancies_city`, `idx_vacancies_published_at`,
+`idx_vacancies_company` и unique-индекс по `external_id`. До оптимизации они
+**не использовались**, потому что все запросы были `findAll()`. После переноса
+фильтрации/сортировки в БД индексы по city и published_at работают по назначению
+(сортировка `publishedAt` и фильтр `city`). Поиск `LIKE '%text%'` индексы не
+использует в принципе — это осознанное ограничение текстового поиска.
+
+### 5.4. Частые аллокации
+
+Устранены вместе с 5.1: больше не создаются 10 000 сущностей + DTO + lowercase-копии
+строк на каждый запрос. Подтверждение — гистограммы классов (раздел 4) и падение
+allocation rate по GC-логу.
+
+### 5.5. Синхронизация потоков
+
+- `parallelStream` в `VacancyQueryService`/`StatsService` использовал общий
+  `ForkJoinPool.commonPool`: 15 воркеров под нагрузкой, конкуренция с парсингом.
+  Убран из пути запросов (работа выполняется в БД).
+- `synchronized evictOldJobs()` в `ParseJobService` и `ReentrantReadWriteLock` кэша
+  статистики оставлены: критические секции короткие (обрезка истории до 50 задач,
+  чтение/инвалидация ссылки на кэш), по thread dump'ам блокировок не видно —
+  узким местом не являются.
+- Бounded-очередь `ParseTaskQueue` (ReentrantLock + Condition) и `Semaphore`
+  ограничения параллелизма деталей — штатные механизмы backpressure, не менялись.
+
+## 6. Шаг 5. OpenTelemetry + Jaeger
+
+Зависимости: `micrometer-tracing-bridge-otel`, `opentelemetry-exporter-otlp`.
+Экспорт OTLP HTTP в Jaeger (`management.otlp.tracing.endpoint=http://localhost:4318/v1/traces`,
+sampling 1.0). Jaeger поднимается в `infra/docker-compose.yml` (`COLLECTOR_OTLP_ENABLED=true`),
+UI — http://localhost:16686.
+
+Ручные span'ы этапов парсинга в `ParseJobService.runJob`:
+
+- `parse.job` — вся задача (теги jobId, query, pages);
+- `parse.rss-fetch-and-parse` — загрузка и разбор RSS-страниц;
+- `parse.details-load` — дочитывание деталей (тег mode: virtual/platform/structured);
+- `parse.merge` — слияние RSS и деталей;
+- `parse.db-save` — upsert в БД.
+
+Трейс-контекст пробрасывается из HTTP-потока в очередь (`ContextSnapshot` в `submit`)
+и в пул `hhParserExecutor` (`fetchRssPages`), поэтому span'ы задачи связаны с исходным
+HTTP-запросом. TraceId/spanId добавлены в логи (`logging.pattern.correlation`).
+
+<!-- TRACING_RESULTS -->
+
+## 7. Итоги: до / после
+
+Одинаковые условия: профиль `loadtest` (stub hh.ru, 10 000 вакансий),
+JMeter 20 читателей + 3 парсера, 120 с, `-Xms512m -Xmx512m -XX:+UseG1GC`.
+Полные таблицы: `docs/jmeter-before-summary.md`, `docs/jmeter-after-summary.md`;
+HTML-отчёты: `jmeter/results/{before,after}/report/index.html`.
+
+| Метрика | До | После | Изменение |
+|---|---:|---:|---|
+| Throughput общий, запросов/с | 374 | 819 | **2,2x** |
+| Обработано запросов (0 ошибок) | 44 887 | 98 205 | 2,2x |
+| /answer (page), avg / p95, мс | 63 / 122 | 15 / 31 | **4,2x / 3,9x** |
+| /answer (filter+sort), avg / p95, мс | 62 / 121 | 30 / 47 | 2,1x / 2,6x |
+| /answer (search), avg / p95, мс | 73 / 133 | 69 / 88 | 1,1x / 1,5x |
+| /api/stats, avg / p95, мс | 29 / 114 | 12 / 58 | 2,4x / 2,0x |
+| /api/vacancies/top, avg / p95, мс | 64 / 115 | 8 / 18 | **8x / 6,4x** |
+| /api/vacancies/{id}, avg / p95, мс | 21 / 46 | 7 / 17 | 3x / 2,7x |
+| POST /api/parse/run-sync, avg, мс | 73 | 27 | 2,7x |
+| Full GC за прогон | 115 | 1 | **−99%** |
+| Суммарные паузы GC, с | 31,6 | 7,3 | **−77%** |
+| Живых сущностей Vacancy в heap под нагрузкой | 76 102 | < топа гистограммы | — |
+
+Поиск `search` улучшился скромнее остальных: `LIKE '%...%'` не может использовать
+индексы и сканирует таблицу, но теперь сканирование выполняется в БД без
+материализации сущностей в JVM.
+
+## 8. Артефакты
+
+- `jmeter/results/before|after/report/index.html` — HTML-отчёты JMeter;
+- `jmh/results-before.json`, `jmh/console-before.txt` — JMH;
+- `logs/gc-before.log`, `logs/gc-after.log` — логи GC (локально, в git не входят);
+- `docs/screenshots/` — скриншоты Grafana, VisualVM, Jaeger;
+- `docs/presentation.pptx` — презентация;
+- `infra/grafana/dashboards/vacancy-parser.json` — дашборд Grafana.

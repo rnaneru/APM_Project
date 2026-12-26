@@ -1,0 +1,202 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Управление производительностью vacancy-parser</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body { font-family: "Segoe UI", system-ui, sans-serif; background: #0f172a; color: #e2e8f0; overflow: hidden; }
+  .slide { display: none; width: 100vw; height: 100vh; padding: 4vh 6vw; flex-direction: column; justify-content: center; }
+  .slide.active { display: flex; }
+  h1 { font-size: 2.6em; color: #38bdf8; margin-bottom: 0.4em; }
+  h2 { font-size: 1.9em; color: #38bdf8; margin-bottom: 0.6em; }
+  p, li { font-size: 1.15em; line-height: 1.55; }
+  ul { margin-left: 1.2em; }
+  li { margin-bottom: 0.35em; }
+  table { border-collapse: collapse; margin: 0.8em 0; font-size: 1.0em; }
+  th, td { border: 1px solid #334155; padding: 0.4em 0.8em; text-align: left; }
+  th { background: #1e293b; color: #7dd3fc; }
+  td.num, th.num { text-align: right; }
+  .good { color: #4ade80; font-weight: 600; }
+  .bad { color: #f87171; font-weight: 600; }
+  .accent { color: #fbbf24; }
+  code { background: #1e293b; padding: 0.1em 0.4em; border-radius: 4px; font-size: 0.95em; }
+  .cols { display: flex; gap: 3vw; align-items: flex-start; }
+  .cols > div { flex: 1; }
+  .shot { border: 2px dashed #475569; border-radius: 8px; padding: 2em; text-align: center; color: #94a3b8; margin-top: 0.8em; }
+  .footer { position: fixed; bottom: 1.2vh; right: 2vw; color: #64748b; font-size: 0.9em; }
+  .nav { position: fixed; bottom: 1.2vh; left: 2vw; color: #64748b; font-size: 0.9em; }
+  .small { font-size: 0.9em; color: #94a3b8; }
+</style>
+</head>
+<body>
+
+<section class="slide active">
+  <h1>Управление производительностью приложения</h1>
+  <p>Итоговое задание на базе проекта <b>vacancy-parser</b> — многопоточного парсера вакансий hh.ru</p>
+  <p class="small" style="margin-top:1em">Spring Boot 3.5.16 · Java 21+ · H2 · Micrometer/Prometheus · VisualVM · JMeter · JMH · OpenTelemetry/Jaeger</p>
+  <p class="small" style="margin-top:2em">Студент: rnaneru · Декабрь 2026</p>
+</section>
+
+<section class="slide">
+  <h2>Проект и задача</h2>
+  <ul>
+    <li>Парсер собирает вакансии hh.ru: RSS-лента → детали с HTML-страниц → upsert в H2.</li>
+    <li>Многопоточность: кастомный <code>ThreadPoolExecutor</code>, виртуальные потоки, <code>StructuredTaskScope</code>, <code>ForkJoinPool</code>, очередь на <code>ReentrantLock</code> + <code>Condition</code>.</li>
+    <li>REST API: пагинация, фильтры, сортировка, аналитика.</li>
+  </ul>
+  <p style="margin-top:1em"><b>Цель:</b> собрать метрики, профилировать, найти и устранить деградацию, настроить трейсинг, показать улучшения «до / после».</p>
+</section>
+
+<section class="slide">
+  <h2>Стенд</h2>
+  <ul>
+    <li><b>Prometheus + Grafana + Jaeger</b> — <code>infra/docker-compose.yml</code>, один <code>docker compose up -d</code>.</li>
+    <li><b>Профиль <code>loadtest</code></b>: локальный stub hh.ru (<code>HhStubController</code>) вместо живого сайта — воспроизводимая нагрузка без риска бана IP; 10 000 вакансий в БД при старте.</li>
+    <li><b>JVM</b>: <code>-Xms512m -Xmx512m -XX:+UseG1GC -Xlog:gc*</code> (<code>scripts/run-with-gc-log.sh</code>).</li>
+    <li><b>JMeter 5.6.3</b>: 20 читателей (6 read-эндпоинтов) + 3 парсера, 120 с, CLI + HTML-отчёт.</li>
+    <li><b>VisualVM 2.1.10</b>: Monitor, CPU Sampler, thread/heap dumps (<code>docs/visualvm.md</code>).</li>
+  </ul>
+</section>
+
+<section class="slide">
+  <h2>Шаг 1. Метрики Micrometer + Prometheus</h2>
+  <table>
+    <tr><th>Метрика</th><th>Тип</th><th>Смысл</th></tr>
+    <tr><td><code>parse.duration</code></td><td>Timer (p50/p95/p99)</td><td>время парсинга, теги mode/status</td></tr>
+    <tr><td><code>parse.success.total</code> / <code>parse.errors.total</code></td><td>Counter</td><td>успешные / ошибочные парсинги</td></tr>
+    <tr><td><code>vacancies.saved.total</code></td><td>Counter</td><td>записи в БД (created/updated)</td></tr>
+    <tr><td><code>executor_*</code></td><td>Gauges</td><td>пул hhParserExecutor</td></tr>
+    <tr><td><code>http.server.requests</code>, <code>jvm.*</code></td><td>Boot Actuator</td><td>RPS, latency, heap, GC, CPU</td></tr>
+  </table>
+  <p>Эндпоинт <code>/actuator/prometheus</code>, scrape 5 с. Дашборд Grafana провижинится автоматически (10 панелей).</p>
+  <div class="shot">Скриншот дашборда Grafana → docs/screenshots/grafana.png</div>
+</section>
+
+<section class="slide">
+  <h2>Шаг 2. JMH: for vs Stream vs parallelStream</h2>
+  <p>Обработка пачки RSS-элементов: разбор зарплаты + слияние с деталями (<code>ParsingImplementationsBenchmark</code>).</p>
+  <table>
+    <tr><th>batchSize</th><th class="num">for, мкс</th><th class="num">Stream, мкс</th><th class="num">parallelStream, мкс</th></tr>
+    <tr><td>20</td><td class="num">15,0</td><td class="num">15,7</td><td class="num good">7,9</td></tr>
+    <tr><td>200</td><td class="num">139,8</td><td class="num">155,7</td><td class="num good">35,5</td></tr>
+    <tr><td>2000</td><td class="num">1302,5</td><td class="num">1265,4</td><td class="num good">243,7 (5,3x)</td></tr>
+  </table>
+  <ul>
+    <li>parallelStream выигрывает на CPU-ёмкой поэлементной работе — утилизирует все ядра.</li>
+    <li>for ≈ Stream: накладные расходы стрима пренебрежимы.</li>
+    <li>Но parallelStream в <i>пути HTTP-запроса</i> — вреден (общий commonPool, конкуренция) → убран при оптимизации.</li>
+  </ul>
+</section>
+
+<section class="slide">
+  <h2>Шаг 3. Память и GC: что было</h2>
+  <div class="cols">
+    <div>
+      <p><b>GC за 120 с нагрузки (512 МБ heap, G1):</b></p>
+      <table>
+        <tr><th>Показатель</th><th class="num">До</th></tr>
+        <tr><td>Young GC</td><td class="num">2570</td></tr>
+        <tr><td>Full GC</td><td class="num bad">115</td></tr>
+        <tr><td>Суммарные паузы</td><td class="num bad">31,6 с (~17% времени)</td></tr>
+        <tr><td>Макс. пауза</td><td class="num">64,5 мс</td></tr>
+      </table>
+    </div>
+    <div>
+      <p><b>Heap под нагрузкой (class histogram):</b></p>
+      <ul>
+        <li><span class="bad">76 102</span> экземпляров <code>Vacancy</code> при 10 000 строк в БД</li>
+        <li>304 532 <code>Instant</code>, 130 767 <code>Double</code></li>
+        <li>~42 700 записей Hibernate persistence context</li>
+        <li>15 потоков <code>ForkJoinPool.commonPool</code></li>
+      </ul>
+    </div>
+  </div>
+  <p style="margin-top:0.8em">Каждый запрос читал <b>всю таблицу</b> → allocation rate сотни МБ/с → G1 срывался в Full GC.</p>
+  <div class="shot">Скриншоты VisualVM (heap «пила», CPU sampler) → docs/screenshots/</div>
+</section>
+
+<section class="slide">
+  <h2>Шаг 4. Найденные проблемы</h2>
+  <ul>
+    <li><b>Главная:</b> <code>findAll()</code> + фильтрация/сортировка/пагинация в памяти через <code>parallelStream</code> на каждый запрос (<code>VacancyQueryService</code>, <code>StatsService</code>).</li>
+    <li><b>Индексы не работали:</b> idx по city/published_at/company объявлены, но все запросы — полные сканы.</li>
+    <li><b>Аллокации:</b> 10 000 сущностей + DTO + lowercase-копии строк на запрос.</li>
+    <li><b>Синхронизация:</b> общий <code>ForkJoinPool.commonPool</code> — конкуренция читателей с парсингом.</li>
+    <li><b>N+1:</b> проверен — отсутствует: upsert батчевый (<code>findAllByExternalIdIn</code> + <code>batch_size=50</code>).</li>
+  </ul>
+</section>
+
+<section class="slide">
+  <h2>Шаг 4. Что исправлено</h2>
+  <ul>
+    <li><b>Фильтрация, сортировка, пагинация — в БД:</b> JPQL <code>search()</code> + <code>Pageable</code>; <code>ORDER BY ... NULLS LAST</code>, для зарплаты — <code>COALESCE(CASE ... GREATEST ... END, sentinel)</code>; <code>OFFSET/FETCH</code>.</li>
+    <li><b>Статистика — агрегаты в БД:</b> <code>GROUP BY</code> по городам/компаниям, <code>COUNT/AVG/MIN/MAX</code> по зарплате; в память — только колонка навыков.</li>
+    <li><b>findTop</b> — запрос с <code>ORDER BY publishedAt DESC NULLS LAST</code> и лимитом.</li>
+    <li>Семантика API сохранена, покрыто 11 новыми тестами (всего 27, все зелёные).</li>
+    <li>Кэш статистики и bounded-очередь оставлены — по thread dump'ам блокировок нет.</li>
+  </ul>
+</section>
+
+<section class="slide">
+  <h2>Результаты: до / после</h2>
+  <table>
+    <tr><th>Метрика</th><th class="num">До</th><th class="num">После</th><th>Изменение</th></tr>
+    <tr><td>Throughput, запросов/с</td><td class="num">374</td><td class="num">819</td><td class="good">2,2x</td></tr>
+    <tr><td>/answer (page), avg / p95, мс</td><td class="num">63 / 122</td><td class="num">15 / 31</td><td class="good">4,2x / 3,9x</td></tr>
+    <tr><td>/api/vacancies/top, avg, мс</td><td class="num">64</td><td class="num">8</td><td class="good">8x</td></tr>
+    <tr><td>/api/stats, p95, мс</td><td class="num">114</td><td class="num">58</td><td class="good">2,0x</td></tr>
+    <tr><td>POST parse/run-sync, avg, мс</td><td class="num">73</td><td class="num">27</td><td class="good">2,7x</td></tr>
+    <tr><td>Full GC за прогон</td><td class="num bad">115</td><td class="num good">1</td><td class="good">−99%</td></tr>
+    <tr><td>Суммарные паузы GC, с</td><td class="num bad">31,6</td><td class="num good">7,3</td><td class="good">−77%</td></tr>
+    <tr><td>Ошибки</td><td class="num">0%</td><td class="num">0%</td><td>—</td></tr>
+  </table>
+  <p class="small">JMeter: 20 читателей + 3 парсера, 120 с, одинаковые условия. Отчёты: jmeter/results/{before,after}/report/</p>
+</section>
+
+<section class="slide">
+  <h2>Шаг 5. OpenTelemetry + Jaeger</h2>
+  <ul>
+    <li><code>micrometer-tracing-bridge-otel</code> + OTLP HTTP exporter → Jaeger (<code>:4318</code>), sampling 100%.</li>
+    <li>Span'ы этапов парсинга: <code>parse.job</code> → <code>parse.rss-fetch-and-parse</code>, <code>parse.details-load</code>, <code>parse.merge</code>, <code>parse.db-save</code>.</li>
+    <li>Контекст проброшен из HTTP-потока в очередь и пул (<code>ContextSnapshot</code>) — трейс связан с исходным запросом.</li>
+    <li>traceId/spanId в логах; UI Jaeger <code>:16686</code>, datasource Jaeger в Grafana.</li>
+  </ul>
+  <div class="shot">Диаграмма трейса из Jaeger (waterfall по этапам парсинга) → docs/screenshots/jaeger.png</div>
+</section>
+
+<section class="slide">
+  <h2>Выводы</h2>
+  <ul>
+    <li>Главная деградация — не парсинг, а <b>чтение всей таблицы на каждый запрос</b>: 76 тыс. сущностей в heap, 115 Full GC, 17% времени в паузах.</li>
+    <li>Перенос фильтрации/сортировки/пагинации и агрегатов в БД дал <b>2,2x throughput</b>, до <b>8x</b> на отдельных эндпоинтах и <b>−77% пауз GC</b> при нулевых ошибках.</li>
+    <li>JMH: parallelStream эффективен для CPU-ёмкого парсинга (до 5,3x), но вреден в пути HTTP-запроса.</li>
+    <li>Метрики + трейсинг сделали этапы парсинга наблюдаемыми: время, успех/ошибки, записи в БД, waterfall этапов.</li>
+    <li>N+1 и индексы проверены: upsert уже батчевый, индексы начали использоваться по назначению.</li>
+  </ul>
+  <p style="margin-top:1em" class="accent">Код: github.com/rnaneru/multithread_project (ветка performance-assignment)</p>
+</section>
+
+<div class="nav">← → навигация</div>
+<div class="footer"><span id="num"></span></div>
+
+<script>
+  const slides = document.querySelectorAll('.slide');
+  let i = 0;
+  function show(n) {
+    i = Math.max(0, Math.min(slides.length - 1, n));
+    slides.forEach((s, k) => s.classList.toggle('active', k === i));
+    document.getElementById('num').textContent = (i + 1) + ' / ' + slides.length;
+  }
+  document.addEventListener('keydown', e => {
+    if (['ArrowRight', 'PageDown', ' '].includes(e.key)) show(i + 1);
+    if (['ArrowLeft', 'PageUp'].includes(e.key)) show(i - 1);
+    if (e.key === 'Home') show(0);
+    if (e.key === 'End') show(slides.length - 1);
+  });
+  document.addEventListener('click', () => show(i + 1));
+  show(0);
+</script>
+</body>
+</html>

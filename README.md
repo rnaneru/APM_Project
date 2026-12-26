@@ -585,18 +585,70 @@ vacancy-parser/
 .\mvnw.cmd test
 ```
 
-Покрыто 16 тестами:
+Покрыто 27 тестами:
 
 - разбор RSS и HTML;
 - извлечение требований и ключевых навыков;
 - парсинг зарплат в разных форматах;
 - bounded-очередь `ParseTaskQueue` (backpressure и остановка);
 - `ForkJoinPool`-статистика зарплат;
-- `wait/notifyAll` в `VacancyIngestionMonitor`.
+- `wait/notifyAll` в `VacancyIngestionMonitor`;
+- фильтрация, сортировка (включая nulls last) и пагинация запросов в БД;
+- агрегация статистики и инвалидация кэша.
 
 Ожидаемый результат:
 
 ```text
-Tests run: 16, Failures: 0, Errors: 0, Skipped: 0
+Tests run: 27, Failures: 0, Errors: 0, Skipped: 0
 BUILD SUCCESS
 ```
+
+---
+
+## 10. Производительность и мониторинг
+
+Итоговое задание по дисциплине «Управление производительностью приложений»
+(ветка `performance-assignment`). Подробный отчёт — `docs/report.md`,
+презентация — `docs/presentation.html`.
+
+### Метрики (Micrometer + Prometheus)
+
+- Эндпоинт `/actuator/prometheus`; кастомные метрики: `parse.duration`
+  (Timer, p50/p95/p99), `parse.success.total`, `parse.errors.total`,
+  `vacancies.saved.total`, `executor_*` для пула `hhParserExecutor`.
+- Стенд Prometheus + Grafana + Jaeger: `cd infra && docker compose up -d`
+  (Grafana http://localhost:3000, дашборд «Vacancy Parser — Performance»
+  провижинится автоматически; Prometheus http://localhost:9090;
+  Jaeger http://localhost:16686). Установка Docker — `infra/README.md`.
+
+### Трейсинг (OpenTelemetry + Jaeger)
+
+Span'ы этапов парсинга: `parse.job`, `parse.rss-fetch-and-parse`,
+`parse.details-load`, `parse.merge`, `parse.db-save`; экспорт OTLP HTTP
+в Jaeger (`localhost:4318`), traceId/spanId в логах.
+
+### Нагрузочное тестирование (профиль `loadtest`)
+
+Локальный stub hh.ru вместо живого сайта + 10 000 вакансий в БД при старте:
+
+```bash
+./scripts/run-with-gc-log.sh loadtest before   # jar + -Xms512m -Xmx512m -XX:+UseG1GC -Xlog:gc*
+./scripts/run-jmeter.sh before 20 120          # JMeter CLI + HTML-отчёт в jmeter/results/before/
+python3 scripts/summarize-jmeter.py jmeter/results/before/results.jtl
+python3 scripts/gc-summary.py logs/gc-before.log
+```
+
+JMeter и VisualVM скачиваются в `tools/` (см. `docs/visualvm.md`).
+
+### JMH-бенчмарки
+
+```bash
+./scripts/run-jmh.sh before   # for vs Stream vs parallelStream, результаты в jmh/
+```
+
+### Оптимизации
+
+Фильтрация, сортировка и пагинация выполняются в БД (JPQL + Pageable),
+статистика считается агрегатными запросами; убраны `findAll()` и
+`parallelStream` из пути HTTP-запроса. Результат: throughput 2,2x,
+Full GC 115 → 1, паузы GC −77% (подробности и таблицы — `docs/report.md`).

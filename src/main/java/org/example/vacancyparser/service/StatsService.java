@@ -1,18 +1,15 @@
 package org.example.vacancyparser.service;
 
 import lombok.RequiredArgsConstructor;
-import org.example.vacancyparser.domain.Vacancy;
 import org.example.vacancyparser.dto.StatsResponse;
 import org.example.vacancyparser.repository.VacancyRepository;
 import org.springframework.stereotype.Service;
 
-import java.util.Arrays;
 import java.util.Comparator;
-import java.util.DoubleSummaryStatistics;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Objects;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
 import java.util.stream.Collectors;
 
@@ -65,50 +62,39 @@ public class StatsService {
     }
 
     private StatsResponse computeStats() {
-        List<Vacancy> all = repository.findAll();
+        long total = repository.count();
 
-        Map<String, Long> byCity = all.parallelStream()
-                .filter(vacancy -> vacancy.getCity() != null && !vacancy.getCity().isBlank())
-                .collect(Collectors.groupingByConcurrent(
-                        vacancy -> vacancy.getCity().trim(),
-                        Collectors.counting()));
+        Map<String, Long> byCity = toCountMap(repository.countGroupByCity());
+        Map<String, Long> byCompany = toCountMap(repository.countGroupByCompany());
 
-        Map<String, Long> byCompany = all.parallelStream()
-                .filter(vacancy -> vacancy.getCompany() != null && !vacancy.getCompany().isBlank())
-                .collect(Collectors.groupingByConcurrent(
-                        vacancy -> vacancy.getCompany().trim(),
-                        Collectors.counting()));
+        List<Object[]> summaryRows = repository.salarySummary();
+        Object[] summary = summaryRows.isEmpty() ? new Object[]{0L, null, null, null} : summaryRows.get(0);
+        long salaryCount = ((Number) summary[0]).longValue();
+        StatsResponse.SalaryStats salaryStats = new StatsResponse.SalaryStats(
+                salaryCount,
+                salaryCount == 0 ? 0.0 : round(((Number) summary[1]).doubleValue()),
+                salaryCount == 0 ? 0.0 : ((Number) summary[2]).doubleValue(),
+                salaryCount == 0 ? 0.0 : ((Number) summary[3]).doubleValue()
+        );
 
-        DoubleSummaryStatistics salaries = all.parallelStream()
-                .map(StatsService::effectiveSalary)
-                .filter(Objects::nonNull)
-                .mapToDouble(Double::doubleValue)
-                .summaryStatistics();
+        Map<String, Long> bySkill = new HashMap<>();
+        for (String skills : repository.allKeySkills()) {
+            for (String skill : skills.split(",")) {
+                String trimmed = skill.trim();
+                if (!trimmed.isEmpty()) {
+                    bySkill.merge(trimmed, 1L, Long::sum);
+                }
+            }
+        }
 
-        Map<String, Long> bySkill = all.parallelStream()
-                .filter(vacancy -> vacancy.getKeySkills() != null && !vacancy.getKeySkills().isBlank())
-                .flatMap(vacancy -> Arrays.stream(vacancy.getKeySkills().split(",")))
-                .map(String::trim)
-                .filter(skill -> !skill.isEmpty())
-                .collect(Collectors.groupingByConcurrent(
-                        skill -> skill,
-                        Collectors.counting()));
-
-        List<StatsResponse.SkillCount> topSkills = bySkill.entrySet().parallelStream()
+        List<StatsResponse.SkillCount> topSkills = bySkill.entrySet().stream()
                 .sorted(Map.Entry.<String, Long>comparingByValue().reversed())
                 .limit(TOP_LIMIT)
                 .map(entry -> new StatsResponse.SkillCount(entry.getKey(), entry.getValue()))
                 .toList();
 
-        StatsResponse.SalaryStats salaryStats = new StatsResponse.SalaryStats(
-                salaries.getCount(),
-                salaries.getCount() == 0 ? 0.0 : round(salaries.getAverage()),
-                salaries.getCount() == 0 ? 0.0 : salaries.getMin(),
-                salaries.getCount() == 0 ? 0.0 : salaries.getMax()
-        );
-
         return new StatsResponse(
-                all.size(),
+                total,
                 topN(byCity, TOP_LIMIT),
                 topN(byCompany, TOP_LIMIT),
                 salaryStats,
@@ -116,17 +102,12 @@ public class StatsService {
         );
     }
 
-    private static Double effectiveSalary(Vacancy vacancy) {
-        if (vacancy.getSalaryFrom() == null && vacancy.getSalaryTo() == null) {
-            return null;
+    private static Map<String, Long> toCountMap(List<Object[]> rows) {
+        Map<String, Long> result = new HashMap<>();
+        for (Object[] row : rows) {
+            result.put((String) row[0], ((Number) row[1]).longValue());
         }
-        if (vacancy.getSalaryFrom() == null) {
-            return vacancy.getSalaryTo();
-        }
-        if (vacancy.getSalaryTo() == null) {
-            return vacancy.getSalaryFrom();
-        }
-        return Math.max(vacancy.getSalaryFrom(), vacancy.getSalaryTo());
+        return result;
     }
 
     private static Map<String, Long> topN(Map<String, Long> source, int limit) {

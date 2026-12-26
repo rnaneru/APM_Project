@@ -1,5 +1,8 @@
 package org.example.vacancyparser.config;
 
+import io.micrometer.core.instrument.binder.MeterBinder;
+import io.micrometer.core.instrument.binder.jvm.ExecutorServiceMetrics;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 
@@ -35,6 +38,11 @@ public class ExecutorConfig {
         );
         executor.allowCoreThreadTimeOut(true);
         return executor;
+    }
+
+    @Bean
+    public MeterBinder hhParserExecutorMetrics(@Qualifier("hhParserExecutor") ThreadPoolExecutor executor) {
+        return registry -> ExecutorServiceMetrics.monitor(registry, executor, "hhParserExecutor");
     }
 
     @Bean(name = "parseOrchestrator", destroyMethod = "shutdown")

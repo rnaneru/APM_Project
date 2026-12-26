@@ -1,5 +1,8 @@
 package org.example.vacancyparser.service;
 
+import io.micrometer.context.ContextSnapshot;
+import io.micrometer.tracing.Span;
+import io.micrometer.tracing.Tracer;
 import lombok.extern.slf4j.Slf4j;
 import org.example.vacancyparser.config.ParserProperties;
 import org.example.vacancyparser.dto.ParseJobView;
@@ -11,6 +14,7 @@ import org.example.vacancyparser.hh.HhRssParser;
 import org.example.vacancyparser.hh.HhVacancyDetails;
 import org.example.vacancyparser.hh.ParsedVacancy;
 import org.example.vacancyparser.hh.VacancyDetailLoader;
+import org.example.vacancyparser.metrics.ParseMetrics;
 import org.example.vacancyparser.util.TraceContext;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.stereotype.Service;
@@ -59,6 +63,8 @@ public class ParseJobService {
     private final ExecutorService parseOrchestrator;
     private final ParseTaskQueue taskQueue;
     private final List<VacancyDetailLoader> detailLoaders;
+    private final ParseMetrics parseMetrics;
+    private final Tracer tracer;
 
     private final Map<String, JobState> jobs = new ConcurrentHashMap<>();
     private final ConcurrentLinkedDeque<String> jobOrder = new ConcurrentLinkedDeque<>();
@@ -70,7 +76,9 @@ public class ParseJobService {
                            @Qualifier("hhParserExecutor") ThreadPoolExecutor hhParserExecutor,
                            @Qualifier("parseOrchestrator") ExecutorService parseOrchestrator,
                            ParseTaskQueue taskQueue,
-                           List<VacancyDetailLoader> detailLoaders) {
+                           List<VacancyDetailLoader> detailLoaders,
+                           ParseMetrics parseMetrics,
+                           Tracer tracer) {
         this.hhClient = hhClient;
         this.rssParser = rssParser;
         this.ingestionService = ingestionService;
@@ -79,6 +87,8 @@ public class ParseJobService {
         this.parseOrchestrator = parseOrchestrator;
         this.taskQueue = taskQueue;
         this.detailLoaders = detailLoaders;
+        this.parseMetrics = parseMetrics;
+        this.tracer = tracer;
     }
 
     @PostConstruct
@@ -117,8 +127,13 @@ public class ParseJobService {
         jobOrder.addLast(state.jobId);
         evictOldJobs();
 
+        ContextSnapshot snapshot = ContextSnapshot.captureAll();
         try {
-            taskQueue.put(() -> runJob(state));
+            taskQueue.put(() -> {
+                try (ContextSnapshot.Scope ignored = snapshot.setThreadLocals()) {
+                    runJob(state);
+                }
+            });
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             state.status = STATUS_FAILED;
@@ -178,11 +193,24 @@ public class ParseJobService {
         String traceId = "job-" + state.jobId.substring(0, 8);
         TraceContext.set(traceId);
         state.status = STATUS_RUNNING;
-        try {
+        long startNanos = System.nanoTime();
+        String configuredMode = properties.detailMode() == null ? "platform" : properties.detailMode();
+
+        Span jobSpan = tracer.nextSpan().name("parse.job")
+                .tag("jobId", state.jobId)
+                .tag("query", state.query)
+                .tag("pages", String.valueOf(state.requestedPages))
+                .start();
+        try (Tracer.SpanInScope ignored = tracer.withSpan(jobSpan)) {
             Map<String, HhRssItem> uniqueItems = new ConcurrentHashMap<>();
             Queue<String> order = new ConcurrentLinkedQueue<>();
 
-            fetchRssPages(state, uniqueItems, order);
+            Span rssSpan = tracer.nextSpan().name("parse.rss-fetch-and-parse").start();
+            try (Tracer.SpanInScope rssScope = tracer.withSpan(rssSpan)) {
+                fetchRssPages(state, uniqueItems, order);
+            } finally {
+                rssSpan.end();
+            }
 
             state.uniqueItems.set(order.size());
             if (order.isEmpty()) {
@@ -191,18 +219,40 @@ public class ParseJobService {
                 return;
             }
 
-            Map<String, HhVacancyDetails> details = state.enrichDetails
-                    ? enrichWithDetails(state, uniqueItems, order)
-                    : Collections.emptyMap();
-
-            List<ParsedVacancy> merged = new ArrayList<>(order.size());
-            for (String externalId : order) {
-                HhRssItem item = uniqueItems.get(externalId);
-                HhVacancyDetails detail = details.get(externalId);
-                merged.add(ParsedVacancy.fromRss(item).withDetails(detail));
+            Map<String, HhVacancyDetails> details;
+            if (state.enrichDetails) {
+                Span detailsSpan = tracer.nextSpan().name("parse.details-load")
+                        .tag("mode", configuredMode)
+                        .start();
+                try (Tracer.SpanInScope detailsScope = tracer.withSpan(detailsSpan)) {
+                    details = enrichWithDetails(state, uniqueItems, order);
+                } finally {
+                    detailsSpan.end();
+                }
+            } else {
+                details = Collections.emptyMap();
             }
 
-            SaveResult saveResult = ingestionService.saveAll(merged);
+            Span mergeSpan = tracer.nextSpan().name("parse.merge").start();
+            List<ParsedVacancy> merged;
+            try (Tracer.SpanInScope mergeScope = tracer.withSpan(mergeSpan)) {
+                merged = new ArrayList<>(order.size());
+                for (String externalId : order) {
+                    HhRssItem item = uniqueItems.get(externalId);
+                    HhVacancyDetails detail = details.get(externalId);
+                    merged.add(ParsedVacancy.fromRss(item).withDetails(detail));
+                }
+            } finally {
+                mergeSpan.end();
+            }
+
+            Span saveSpan = tracer.nextSpan().name("parse.db-save").start();
+            SaveResult saveResult;
+            try (Tracer.SpanInScope saveScope = tracer.withSpan(saveSpan)) {
+                saveResult = ingestionService.saveAll(merged);
+            } finally {
+                saveSpan.end();
+            }
             state.created.set(saveResult.created());
             state.updated.set(saveResult.updated());
             state.status = STATUS_COMPLETED;
@@ -211,10 +261,15 @@ public class ParseJobService {
                     state.jobId, state.rssItems.get(), state.uniqueItems.get(), state.detailsFetched.get(),
                     state.detailsFailed.get(), state.created.get(), state.updated.get());
         } catch (Exception e) {
+            jobSpan.error(e);
             state.status = STATUS_FAILED;
             state.error = rootMessage(e);
             log.error("Задача {} завершилась ошибкой", state.jobId, e);
         } finally {
+            jobSpan.end();
+            String mode = state.enrichDetails ? configuredMode : "rss-only";
+            parseMetrics.recordParse(mode, STATUS_COMPLETED.equals(state.status),
+                    Duration.ofNanos(System.nanoTime() - startNanos));
             TraceContext.clear();
             state.finish();
         }
@@ -224,11 +279,14 @@ public class ParseJobService {
                                Map<String, HhRssItem> uniqueItems,
                                Queue<String> order) {
         List<CompletableFuture<PageResult>> futures = new ArrayList<>(state.requestedPages);
+        ContextSnapshot snapshot = ContextSnapshot.captureAll();
         for (int page = 0; page < state.requestedPages; page++) {
             final int pageNumber = page;
             futures.add(CompletableFuture.supplyAsync(TraceContext.wrap(() -> {
-                String xml = hhClient.fetchRssPage(state.query, state.area, pageNumber);
-                return new PageResult(pageNumber, rssParser.parse(xml));
+                try (ContextSnapshot.Scope ignored = snapshot.setThreadLocals()) {
+                    String xml = hhClient.fetchRssPage(state.query, state.area, pageNumber);
+                    return new PageResult(pageNumber, rssParser.parse(xml));
+                }
             }), hhParserExecutor));
         }
 

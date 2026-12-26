@@ -5,6 +5,7 @@ import lombok.extern.slf4j.Slf4j;
 import org.example.vacancyparser.domain.Vacancy;
 import org.example.vacancyparser.dto.SaveResult;
 import org.example.vacancyparser.hh.ParsedVacancy;
+import org.example.vacancyparser.metrics.ParseMetrics;
 import org.example.vacancyparser.repository.VacancyRepository;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -28,6 +29,7 @@ public class VacancyIngestionService {
     private final VacancyRepository repository;
     private final VacancyIngestionMonitor ingestionMonitor;
     private final StatsService statsService;
+    private final ParseMetrics parseMetrics;
 
     @Transactional
     public SaveResult saveAll(Collection<ParsedVacancy> parsedVacancies) {
@@ -77,6 +79,7 @@ public class VacancyIngestionService {
         afterCommit(() -> {
             statsService.invalidate();
             ingestionMonitor.onIngested(result);
+            parseMetrics.recordSaved(result.created(), result.updated());
         });
         return result;
     }
