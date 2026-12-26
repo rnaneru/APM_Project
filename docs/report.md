@@ -46,6 +46,10 @@ management.metrics.distribution.percentiles-histogram.http.server.requests=true
 
 Проверка: `curl -s localhost:8080/actuator/prometheus | grep parse_`.
 
+Дашборд Grafana под нагрузкой (время парсинга, успех/ошибки, записи в БД, HTTP RPS и latency, heap, GC, CPU):
+
+![Grafana dashboard](screenshots/grafana.png)
+
 ## 3. Шаг 2. Профилирование и нагрузка
 
 ### Нагрузочный стенд (профиль `loadtest`)
@@ -70,6 +74,12 @@ management.metrics.distribution.percentiles-histogram.http.server.requests=true
 
 Инструкция и чек-лист снятых артефактов — `docs/visualvm.md`
 (Monitor, CPU Sampler + snapshot, thread dump, heap dump).
+
+CPU Sampler (горячие потоки) и Thread Dump под нагрузкой:
+
+![VisualVM CPU Sampler](screenshots/visualvm-sampler.png)
+
+![VisualVM Thread Dump](screenshots/visualvm-threads.png)
 
 ### JMH
 
@@ -133,6 +143,13 @@ G1 не успевал эвакуировать регионы и срывалс
 Thread dumps под нагрузкой: `docs/threaddump-before.txt`, `docs/threaddump-after.txt`;
 heap dump после оптимизации: `logs/heapdump-after.hprof` (анализ в VisualVM,
 инструкция — `docs/visualvm.md`).
+
+VisualVM Monitor под нагрузкой («пила» heap — young-GC, CPU, потоки) и Heap Dump
+(сводка кучи, лидер по размеру — `byte[]`):
+
+![VisualVM Monitor](screenshots/visualvm-monitor.png)
+
+![VisualVM Heap Dump](screenshots/visualvm-heap.png)
 
 ## 5. Шаг 4. Найденные и исправленные проблемы
 
@@ -233,6 +250,10 @@ HTTP-запросом. TraceId/spanId добавлены в логи (`logging.p
 - Диаграмма выполнения запроса (waterfall этапов) — в Jaeger UI
   http://localhost:16686, сервис `vacancy-parser`, операция `parse.job`;
   скриншот — `docs/screenshots/jaeger.png` (чек-лист — `docs/screenshots/README.md`).
+
+Jaeger: поиск трейсов `parse.job` (20 трейсов, по 6 спанов на запрос):
+
+![Jaeger traces](screenshots/jaeger.png)
 
 ## 7. Итоги: до / после
 
