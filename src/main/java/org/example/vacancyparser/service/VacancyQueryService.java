@@ -57,7 +57,6 @@ public class VacancyQueryService {
         Sort.Direction dir = "asc".equalsIgnoreCase(direction) ? Sort.Direction.ASC : Sort.Direction.DESC;
 
         if ("salary".equals(field)) {
-            // Сентинел вытесняет вакансии без зарплаты в конец при любом направлении.
             double sentinel = dir == Sort.Direction.ASC ? Double.MAX_VALUE : -Double.MAX_VALUE;
             return JpaSort.unsafe(dir, "COALESCE(" + EFFECTIVE_SALARY_JPQL + ", " + sentinel + ")");
         }

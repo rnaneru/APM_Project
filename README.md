@@ -638,7 +638,7 @@ python3 scripts/summarize-jmeter.py jmeter/results/before/results.jtl
 python3 scripts/gc-summary.py logs/gc-before.log
 ```
 
-JMeter и VisualVM скачиваются в `tools/` (см. `docs/visualvm.md`).
+JMeter и VisualVM скачиваются в `tools/`.
 
 ### JMH-бенчмарки
 

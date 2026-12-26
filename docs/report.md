@@ -72,8 +72,7 @@ management.metrics.distribution.percentiles-histogram.http.server.requests=true
 
 ### VisualVM
 
-Инструкция и чек-лист снятых артефактов — `docs/visualvm.md`
-(Monitor, CPU Sampler + snapshot, thread dump, heap dump).
+Снятые артефакты: Monitor, CPU Sampler, thread dump, heap dump (скриншоты ниже).
 
 CPU Sampler (горячие потоки) и Thread Dump под нагрузкой:
 
@@ -141,8 +140,7 @@ G1 не успевал эвакуировать регионы и срывалс
   15 → 0 (parallelStream убран из пути запроса).
 
 Thread dumps под нагрузкой: `docs/threaddump-before.txt`, `docs/threaddump-after.txt`;
-heap dump после оптимизации: `logs/heapdump-after.hprof` (анализ в VisualVM,
-инструкция — `docs/visualvm.md`).
+heap dump после оптимизации: `logs/heapdump-after.hprof` (анализ в VisualVM).
 
 VisualVM Monitor под нагрузкой («пила» heap — young-GC, CPU, потоки) и Heap Dump
 (сводка кучи, лидер по размеру — `byte[]`):
@@ -249,7 +247,7 @@ HTTP-запросом. TraceId/spanId добавлены в логи (`logging.p
 
 - Диаграмма выполнения запроса (waterfall этапов) — в Jaeger UI
   http://localhost:16686, сервис `vacancy-parser`, операция `parse.job`;
-  скриншот — `docs/screenshots/jaeger.png` (чек-лист — `docs/screenshots/README.md`).
+  скриншот — `docs/screenshots/jaeger.png`.
 
 Jaeger: поиск трейсов `parse.job` (20 трейсов, по 6 спанов на запрос):
 
