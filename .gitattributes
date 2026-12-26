@@ -1,0 +1,3 @@
+jmeter/results/** linguist-generated=true
+docs/presentation.html linguist-documentation=true
+docs/report.md linguist-documentation=true
