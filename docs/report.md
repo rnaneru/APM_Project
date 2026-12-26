@@ -213,7 +213,17 @@ UI — http://localhost:16686.
 и в пул `hhParserExecutor` (`fetchRssPages`), поэтому span'ы задачи связаны с исходным
 HTTP-запросом. TraceId/spanId добавлены в логи (`logging.pattern.correlation`).
 
-<!-- TRACING_RESULTS -->
+Проверено на работающем приложении:
+
+- OTLP-экспортёр отправляет спаны на `localhost:4318` (до подъёма Jaeger в логе
+  видны попытки экспорта — конвейер генерации спанов работает).
+- Проброс контекста подтверждён логами: один и тот же traceId
+  (`7d2de8e67540e6c93e3041281e0396e2`) в HTTP-потоке `nio-8080-exec-1`
+  («задача поставлена в очередь») и в потоке `parse-orchestrator`
+  («задача завершена»), spanId разные — span'ы задачи вложены в HTTP-запрос.
+- Диаграмма выполнения запроса (waterfall этапов) — в Jaeger UI
+  http://localhost:16686, сервис `vacancy-parser`; скриншот —
+  `docs/screenshots/jaeger.png` (чек-лист — `docs/screenshots/README.md`).
 
 ## 7. Итоги: до / после
 
