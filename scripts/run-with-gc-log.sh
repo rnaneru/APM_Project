@@ -11,12 +11,15 @@ HEAP="${HEAP:-512m}"
 GC="${GC:-G1GC}"
 
 cd "$ROOT"
-mkdir -p logs
+mkdir -p logs data
 if [ ! -f target/vacancy-parser-1.0.0.jar ]; then
   ./mvnw -q package -DskipTests
 fi
 
-exec java \
+JAVA_BIN="$ROOT/tools/jdk-21.0.13.1+2/bin/java"
+[ -x "$JAVA_BIN" ] || JAVA_BIN=java
+
+exec "$JAVA_BIN" \
   -Xms"$HEAP" -Xmx"$HEAP" \
   -XX:+Use"$GC" \
   -Xlog:gc*:file="logs/gc-$LABEL.log":time,uptime,level,tags \

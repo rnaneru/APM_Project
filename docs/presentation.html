@@ -170,15 +170,42 @@
 </section>
 
 <section class="slide">
+  <h2>Микросервисы и bounded contexts</h2>
+  <table>
+    <tr><th>Сервис</th><th>Bounded context</th><th>Порт</th></tr>
+    <tr><td>vacancy-parser (ingestion)</td><td>сбор / обогащение / запись</td><td>8080</td></tr>
+    <tr><td>query-service</td><td>выдача / аналитика</td><td>8081</td></tr>
+  </table>
+  <ul>
+    <li>Каждый контекст владеет своей моделью и API; общая БД H2 (file, AUTO_SERVER): ingestion пишет, query читает.</li>
+    <li>Межсервисное событие: после коммита ingestion → <code>POST query:8081/internal/stats/invalidate</code> (инвалидация кэша статистики).</li>
+    <li>Распределённый трейс проходит через оба сервиса: <code>parse.job → … → http post</code> (ingestion) → <code>http post /internal/stats/invalidate</code> (query).</li>
+    <li>Оба сервиса: метрики → Prometheus (8080+8081), трейсы → Jaeger. Нагрузка 36,9 тыс. запросов, 0 ошибок.</li>
+  </ul>
+</section>
+
+<section class="slide">
+  <h2>Анализ алгоритмической сложности</h2>
+  <ul>
+    <li><b>ConcurrentHashMap vs synchronized Map</b>: O(1) без глобального монитора; параллельные читатели не сериализуются. Thread dump: BLOCKED=0.</li>
+    <li><b>O(n) скан vs O(log n) индекс</b>: было findAll()+фильтр в памяти O(n) на запрос; стало фильтрация/сортировка в БД по B-tree индексам (city, published_at) + OFFSET/FETCH.</li>
+    <li><b>LIKE '%…%'</b> — O(n) скан, индекс не применим к ведущему %; осознанное ограничение, выполняется в БД.</li>
+    <li><b>parallelStream</b> (JMH): ~5,3x на CPU-ёмкой обработке 2000 элементов, но убран из пути HTTP-запроса (общий commonPool).</li>
+    <li><b>ForkJoinPool + RecursiveTask</b>: divide-and-conquer O(n), порог 128 — баланс параллелизма и накладных расходов.</li>
+  </ul>
+</section>
+
+<section class="slide">
   <h2>Выводы</h2>
   <ul>
     <li>Главная деградация — не парсинг, а <b>чтение всей таблицы на каждый запрос</b>: 76 тыс. сущностей в heap, 115 Full GC, 17% времени в паузах.</li>
     <li>Перенос фильтрации/сортировки/пагинации и агрегатов в БД дал <b>2,2x throughput</b>, до <b>8x</b> на отдельных эндпоинтах и <b>−77% пауз GC</b> при нулевых ошибках.</li>
     <li>JMH: parallelStream эффективен для CPU-ёмкого парсинга (до 5,3x), но вреден в пути HTTP-запроса.</li>
-    <li>Метрики + трейсинг сделали этапы парсинга наблюдаемыми: время, успех/ошибки, записи в БД, waterfall этапов.</li>
+    <li>Метрики + трейсинг сделали этапы парсинга наблюдаемыми: время, успех/ошибки, записи в БД, waterfall этапов, распределённый трейс двух сервисов.</li>
+    <li>Разделение на ingestion и query (bounded contexts) с межсервисным событием и общим трейсом.</li>
     <li>N+1 и индексы проверены: upsert уже батчевый, индексы начали использоваться по назначению.</li>
   </ul>
-  <p style="margin-top:1em" class="accent">Код: github.com/rnaneru/multithread_project (ветка performance-assignment)</p>
+  <p style="margin-top:1em" class="accent">Код: github.com/rnaneru/multithread_project (main)</p>
 </section>
 
 <div class="nav">← → навигация</div>

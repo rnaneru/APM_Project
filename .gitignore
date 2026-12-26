@@ -5,5 +5,7 @@ target/
 .DS_Store
 tools/
 logs/
+data/
 jmeter/results/live/
 jmeter/results/demo/
+jmeter/results/ms/

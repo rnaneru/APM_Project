@@ -285,5 +285,79 @@ HTML-отчёты: `jmeter/results/{before,after}/report/index.html`.
 - `jmh/results-before.json`, `jmh/console-before.txt` — JMH;
 - `logs/gc-before.log`, `logs/gc-after.log` — логи GC (локально, в git не входят);
 - `docs/screenshots/` — скриншоты Grafana, VisualVM, Jaeger;
-- `docs/presentation.pptx` — презентация;
+- `docs/threaddump-actuator.json` — thread dump через `/actuator/threaddump`;
+- `docs/presentation.html` — презентация;
 - `infra/grafana/dashboards/vacancy-parser.json` — дашборд Grafana.
+
+## 9. Интерпретация thread dump и HTTP-метрик (Actuator)
+
+Эндпоинты открыты: `management.endpoints.web.exposure.include=health,info,metrics,prometheus,threaddump,heapdump`.
+
+**Thread dump** (`GET /actuator/threaddump`, снимок под нагрузкой, `docs/threaddump-actuator.json`):
+83 потока; состояния `RUNNABLE=34, WAITING=28, TIMED_WAITING=21`, **BLOCKED=0** —
+блокировок на мониторах нет, синхронизация не является узким местом.
+По именам видны пулы: `hh-parser-*` (4, загрузка RSS), `http-nio-8080-exec-*` (12,
+обработчики запросов), `parse-orchestrator` (1, потребитель очереди),
+`ForkJoinPool.commonPool-worker-*` (14). WAITING/TIMED_WAITING — штатное ожидание
+задач в очередях и keep-alive, а не contention.
+
+**HTTP-метрики** (`http.server.requests`, percentile-histogram включён):
+счётчик запросов и теги `uri`/`status`/`outcome` позволяют разобрать нагрузку по
+эндпоинтам (`/api/parse/run-sync`, `/answer`, `/api/stats`, `/stub/...`).
+Гистограмма даёт p50/p95/p99 latency по каждому URI (панели Grafana «HTTP RPS» и
+«HTTP latency p95»). Рост `COUNT` при стабильном p95 под нагрузкой = деградации нет;
+скачок p95 на `/api/parse/run-sync` в начале прогона — холодный старт пула и кэша.
+
+## 10. Микросервисная архитектура и bounded contexts
+
+Проект разделён на два сервиса с выделенными bounded contexts (monorepo, два
+Maven-проекта):
+
+| Сервис | Bounded context | Порт | Ответственность |
+|---|---|---|---|
+| `vacancy-parser` (ingestion) | Сбор и обогащение вакансий | 8080 | RSS/HTML-парсинг, пулы/виртуальные потоки, upsert в БД, очередь задач, планировщик |
+| `query-service` | Выдача и аналитика | 8081 | пагинация/фильтры/сортировка, статистика, salary-ForkJoin, кэш статистики |
+
+- Каждый контекст владеет своей моделью и API; общая БД H2 (file, `AUTO_SERVER=TRUE`)
+  используется как интеграция: ingestion пишет, query читает (`ddl-auto=none`).
+- Межсервисное взаимодействие: после коммита ingestion вызывает
+  `POST query:8081/internal/stats/invalidate` (`QueryStatsClient` → `InternalStatsController`)
+  для инвалидации кэша статистики — доменное событие через REST, вызов толерантен к
+  недоступности query.
+- Распределённый трейс проходит через оба сервиса (Jaeger, traceID `7d3e58d0a316…`):
+  `vacancy-parser: http post /api/parse/run-sync → parse.job → parse.rss-fetch-and-parse /
+  parse.details-load / parse.merge / parse.db-save → http post` →
+  `vacancy-query: http post /internal/stats/invalidate`.
+- Оба сервиса экспортируют метрики (Prometheus скребёт 8080 и 8081) и трейсы (OTLP→Jaeger).
+- Запуск: `./scripts/run-with-gc-log.sh loadtest <метка>` (ingestion) и
+  `./scripts/run-query.sh <метка>` (query). JMeter: чтение→8081, парсинг→8080.
+
+## 11. Анализ алгоритмической сложности критических участков
+
+- **`ConcurrentHashMap` вместо `synchronized Map`** (`ParseJobService.jobs`,
+  `uniqueItems`, карты деталей в загрузчиках): чтение/запись O(1) в среднем,
+  без глобальной блокировки — параллельные читатели не сериализуются, в отличие от
+  `Collections.synchronizedMap`, где каждый доступ берёт один монитор.
+  Пример: `jobs.put/get` из HTTP-потоков и orchestrator одновременно; thread dump
+  подтверждает BLOCKED=0.
+- **O(n) полный скан vs O(log n) индекс**: до оптимизации `findAll()` + фильтрация
+  в памяти — O(n) на каждый запрос по всей таблице (n=10 000). После — фильтрация и
+  сортировка в БД по индексам `city`, `published_at` (B-tree, поиск O(log n)),
+  пагинация `OFFSET/FETCH` передаёт только страницу. Индексы объявлены в `Vacancy`
+  (`@Index`), уникальный `external_id` даёт O(log n) upsert-поиск вместо O(n).
+- **`LIKE '%text%'`** остаётся O(n) сканом (индекс не применим к ведущему `%`) —
+  осознанное ограничение текстового поиска; выполняется в БД без материализации в JVM.
+- **parallelStream vs for/Stream** (JMH): на CPU-ёмкой поэлементной обработке
+  parallelStream даёт ~5,3x на 2000 элементов за счёт утилизации ядер, но в пути
+  HTTP-запроса убран (общий commonPool, конкуренция) — работа перенесена в БД.
+- **ForkJoinPool + RecursiveTask** (salary-статистика): divide-and-conquer O(n) с
+  параллельным сведением, порог 128 — баланс между параллелизмом и накладными расходами.
+
+## 12. Соответствие критериям оценивания
+
+| Критерий | Макс | Покрытие |
+|---|---|---|
+| Actuator + обзор метрик, thread dump и HTTP-запросы | 5 | §2, §9: health/info/metrics, `/actuator/threaddump` + интерпретация, `http.server.requests` |
+| Prometheus + Grafana, JMeter throughput/latency, транзакции, индексы | 7 | §2, §3, §5: registry+дашборд, JMeter before/after, `@Transactional`, `@Index` |
+| Кастомные метрики, JMH, анализ GC, графики Grafana | 12 | §2, §3, §4: счётчики+гистограмма, JMH, GC-анализ, скриншоты |
+| OTel-трейсинг+логирование, анализ сложности, микросервисы/bounded contexts | 16 | §6, §10, §11: OTel+Jaeger+traceId, два сервиса, анализ сложности |

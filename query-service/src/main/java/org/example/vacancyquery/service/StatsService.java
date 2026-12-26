@@ -1,8 +1,8 @@
-package org.example.vacancyparser.service;
+package org.example.vacancyquery.service;
 
 import lombok.RequiredArgsConstructor;
-import org.example.vacancyparser.dto.StatsResponse;
-import org.example.vacancyparser.repository.VacancyRepository;
+import org.example.vacancyquery.dto.StatsResponse;
+import org.example.vacancyquery.repository.VacancyRepository;
 import org.springframework.stereotype.Service;
 
 import java.util.Comparator;

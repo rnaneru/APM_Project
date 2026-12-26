@@ -1,4 +1,4 @@
-package org.example.vacancyparser.service;
+package org.example.vacancyquery.service;
 
 import org.junit.jupiter.api.Test;
 

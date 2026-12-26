@@ -1,11 +1,11 @@
-package org.example.vacancyparser.controller;
+package org.example.vacancyquery.controller;
 
 import lombok.RequiredArgsConstructor;
-import org.example.vacancyparser.dto.PageResponse;
-import org.example.vacancyparser.dto.VacancyDto;
-import org.example.vacancyparser.dto.VacancyQuery;
-import org.example.vacancyparser.repository.VacancyRepository;
-import org.example.vacancyparser.service.VacancyQueryService;
+import org.example.vacancyquery.dto.PageResponse;
+import org.example.vacancyquery.dto.VacancyDto;
+import org.example.vacancyquery.dto.VacancyQuery;
+import org.example.vacancyquery.repository.VacancyRepository;
+import org.example.vacancyquery.service.VacancyQueryService;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;

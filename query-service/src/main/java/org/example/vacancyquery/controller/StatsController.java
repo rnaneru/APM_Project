@@ -1,9 +1,9 @@
-package org.example.vacancyparser.controller;
+package org.example.vacancyquery.controller;
 
 import lombok.RequiredArgsConstructor;
-import org.example.vacancyparser.dto.StatsResponse;
-import org.example.vacancyparser.service.SalaryStatisticsService;
-import org.example.vacancyparser.service.StatsService;
+import org.example.vacancyquery.dto.StatsResponse;
+import org.example.vacancyquery.service.SalaryStatisticsService;
+import org.example.vacancyquery.service.StatsService;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;

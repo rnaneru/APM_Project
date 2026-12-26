@@ -1,10 +1,10 @@
-package org.example.vacancyparser.service;
+package org.example.vacancyquery.service;
 
-import org.example.vacancyparser.domain.Vacancy;
-import org.example.vacancyparser.dto.PageResponse;
-import org.example.vacancyparser.dto.VacancyDto;
-import org.example.vacancyparser.dto.VacancyQuery;
-import org.example.vacancyparser.repository.VacancyRepository;
+import org.example.vacancyquery.domain.Vacancy;
+import org.example.vacancyquery.dto.PageResponse;
+import org.example.vacancyquery.dto.VacancyDto;
+import org.example.vacancyquery.dto.VacancyQuery;
+import org.example.vacancyquery.repository.VacancyRepository;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;

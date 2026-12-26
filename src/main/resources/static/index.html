@@ -225,9 +225,11 @@
             .replaceAll('"', '&quot;');
     }
 
+    const QUERY_BASE = 'http://localhost:8081';
+
     async function loadAnswer(page) {
         state.page = Math.max(0, page);
-        const response = await fetch(`/answer?page=${state.page}&size=${state.size}&sort=publishedAt&direction=desc`);
+        const response = await fetch(`${QUERY_BASE}/answer?page=${state.page}&size=${state.size}&sort=publishedAt&direction=desc`);
         if (!response.ok) {
             resultsEl.innerHTML = `<p class="muted">Ошибка: ${response.status}</p>`;
             return;
@@ -272,7 +274,7 @@
     }
 
     async function loadStats() {
-        const response = await fetch('/api/stats');
+        const response = await fetch(`${QUERY_BASE}/api/stats`);
         if (!response.ok) return;
         const stats = await response.json();
         document.getElementById('stat-total').textContent = stats.totalVacancies;

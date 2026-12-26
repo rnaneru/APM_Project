@@ -652,3 +652,18 @@ JMeter и VisualVM скачиваются в `tools/`.
 статистика считается агрегатными запросами; убраны `findAll()` и
 `parallelStream` из пути HTTP-запроса. Результат: throughput 2,2x,
 Full GC 115 → 1, паузы GC −77% (подробности и таблицы — `docs/report.md`).
+
+### Микросервисная архитектура (bounded contexts)
+
+Два сервиса в одном репозитории:
+
+| Сервис | Контекст | Порт | Запуск |
+|---|---|---|---|
+| `vacancy-parser` (ingestion) | сбор/обогащение/запись | 8080 | `./scripts/run-with-gc-log.sh loadtest <метка>` |
+| `query-service` | выдача/аналитика | 8081 | `./scripts/run-query.sh <метка>` |
+
+Общая БД H2 (file, `AUTO_SERVER=TRUE`): ingestion пишет, query читает.
+После коммита ingestion инвалидирует кэш статистики query через
+`POST :8081/internal/stats/invalidate` (межсервисный трейс виден в Jaeger).
+JMeter: чтение → 8081, парсинг → 8080. Prometheus скребёт оба порта.
+Веб-панель (`:8080`) читает выдачу и статистику с `:8081` (CORS).

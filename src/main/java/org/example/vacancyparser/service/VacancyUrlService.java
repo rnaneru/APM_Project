@@ -2,6 +2,7 @@ package org.example.vacancyparser.service;
 
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.example.vacancyparser.domain.Vacancy;
 import org.example.vacancyparser.dto.VacancyDto;
 import org.example.vacancyparser.hh.HhClient;
 import org.example.vacancyparser.hh.HhClientException;
@@ -70,7 +71,28 @@ public class VacancyUrlService {
         log.info("Вакансия {} разобрана по ссылке и сохранена", externalId);
 
         return repository.findByExternalId(externalId)
-                .map(VacancyQueryService::toDto)
+                .map(VacancyUrlService::toDto)
                 .orElseThrow(() -> new HhClientException("Вакансия не сохранилась: " + externalId));
+    }
+
+    private static VacancyDto toDto(Vacancy vacancy) {
+        return new VacancyDto(
+                vacancy.getId(),
+                vacancy.getExternalId(),
+                vacancy.getTitle(),
+                vacancy.getCompany(),
+                vacancy.getCity(),
+                vacancy.getSalaryFrom(),
+                vacancy.getSalaryTo(),
+                vacancy.getSalaryCurrency(),
+                vacancy.getSalaryRaw(),
+                vacancy.getRequirements(),
+                vacancy.getDescription(),
+                vacancy.getKeySkills(),
+                vacancy.getPublishedAt(),
+                vacancy.getFetchedAt(),
+                vacancy.getUrl(),
+                vacancy.getSource()
+        );
     }
 }

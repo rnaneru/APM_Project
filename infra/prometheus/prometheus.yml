@@ -3,9 +3,18 @@ global:
   evaluation_interval: 5s
 
 scrape_configs:
-  - job_name: vacancy-parser
+  - job_name: vacancy-ingestion
     metrics_path: /actuator/prometheus
     static_configs:
       - targets: ["host.docker.internal:8080"]
         labels:
           application: vacancy-parser
+          service: ingestion
+
+  - job_name: vacancy-query
+    metrics_path: /actuator/prometheus
+    static_configs:
+      - targets: ["host.docker.internal:8081"]
+        labels:
+          application: vacancy-query
+          service: query

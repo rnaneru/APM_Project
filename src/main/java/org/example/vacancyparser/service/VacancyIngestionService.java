@@ -28,7 +28,7 @@ public class VacancyIngestionService {
 
     private final VacancyRepository repository;
     private final VacancyIngestionMonitor ingestionMonitor;
-    private final StatsService statsService;
+    private final QueryStatsClient queryStatsClient;
     private final ParseMetrics parseMetrics;
 
     @Transactional
@@ -77,7 +77,7 @@ public class VacancyIngestionService {
 
         SaveResult result = new SaveResult(created, updated, toSave.size());
         afterCommit(() -> {
-            statsService.invalidate();
+            queryStatsClient.invalidateStats();
             ingestionMonitor.onIngested(result);
             parseMetrics.recordSaved(result.created(), result.updated());
         });

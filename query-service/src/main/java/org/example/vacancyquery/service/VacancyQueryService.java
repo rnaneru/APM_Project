@@ -1,11 +1,11 @@
-package org.example.vacancyparser.service;
+package org.example.vacancyquery.service;
 
 import lombok.RequiredArgsConstructor;
-import org.example.vacancyparser.domain.Vacancy;
-import org.example.vacancyparser.dto.PageResponse;
-import org.example.vacancyparser.dto.VacancyDto;
-import org.example.vacancyparser.dto.VacancyQuery;
-import org.example.vacancyparser.repository.VacancyRepository;
+import org.example.vacancyquery.domain.Vacancy;
+import org.example.vacancyquery.dto.PageResponse;
+import org.example.vacancyquery.dto.VacancyDto;
+import org.example.vacancyquery.dto.VacancyQuery;
+import org.example.vacancyquery.repository.VacancyRepository;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Sort;

@@ -1,9 +1,9 @@
-package org.example.vacancyparser.service;
+package org.example.vacancyquery.service;
 
 import jakarta.annotation.PreDestroy;
 import lombok.RequiredArgsConstructor;
-import org.example.vacancyparser.domain.Vacancy;
-import org.example.vacancyparser.repository.VacancyRepository;
+import org.example.vacancyquery.domain.Vacancy;
+import org.example.vacancyquery.repository.VacancyRepository;
 import org.springframework.stereotype.Service;
 
 import java.util.List;
