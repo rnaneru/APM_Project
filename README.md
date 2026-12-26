@@ -608,12 +608,13 @@ BUILD SUCCESS
 ## 10. Производительность и мониторинг
 
 Итоговое задание по дисциплине «Управление производительностью приложений»
-(ветка `performance-assignment`). Подробный отчёт — `docs/report.md`,
+(ветка `main`). Подробный отчёт — `docs/report.md`,
 презентация — `docs/presentation.html`.
 
 ### Метрики (Micrometer + Prometheus)
 
-- Эндпоинт `/actuator/prometheus`; кастомные метрики: `parse.duration`
+- Эндпоинты `/actuator/prometheus`, `/actuator/threaddump`, `/actuator/heapdump`;
+  кастомные метрики: `parse.duration`
   (Timer, p50/p95/p99), `parse.success.total`, `parse.errors.total`,
   `vacancies.saved.total`, `executor_*` для пула `hhParserExecutor`.
 - Стенд Prometheus + Grafana + Jaeger: `cd infra && docker compose up -d`
