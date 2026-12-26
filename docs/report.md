@@ -213,17 +213,26 @@ UI — http://localhost:16686.
 и в пул `hhParserExecutor` (`fetchRssPages`), поэтому span'ы задачи связаны с исходным
 HTTP-запросом. TraceId/spanId добавлены в логи (`logging.pattern.correlation`).
 
-Проверено на работающем приложении:
+Проверено на работающем стенде (`docker compose up -d`, Jaeger принимает OTLP):
 
-- OTLP-экспортёр отправляет спаны на `localhost:4318` (до подъёма Jaeger в логе
-  видны попытки экспорта — конвейер генерации спанов работает).
-- Проброс контекста подтверждён логами: один и тот же traceId
-  (`7d2de8e67540e6c93e3041281e0396e2`) в HTTP-потоке `nio-8080-exec-1`
-  («задача поставлена в очередь») и в потоке `parse-orchestrator`
-  («задача завершена»), spanId разные — span'ы задачи вложены в HTTP-запрос.
+- Prometheus скребёт `/actuator/prometheus`, таргет `vacancy-parser` — **UP**;
+  метрика `parse_success_total` доступна в Prometheus.
+- Jaeger зарегистрировал сервис `vacancy-parser` и хранит трейсы парсинга.
+- Проброс контекста подтверждён: span'ы задачи вложены в HTTP-запрос.
+  Реальный трейс `POST /api/parse/run-sync` (traceID `0fbd9f23df0dce09…`):
+
+  ```text
+  http post /api/parse/run-sync    10.4 ms
+  └─ parse.job                      9.0 ms
+     ├─ parse.rss-fetch-and-parse   3.0 ms
+     ├─ parse.details-load          3.9 ms
+     ├─ parse.merge                 0.0 ms
+     └─ parse.db-save               2.0 ms
+  ```
+
 - Диаграмма выполнения запроса (waterfall этапов) — в Jaeger UI
-  http://localhost:16686, сервис `vacancy-parser`; скриншот —
-  `docs/screenshots/jaeger.png` (чек-лист — `docs/screenshots/README.md`).
+  http://localhost:16686, сервис `vacancy-parser`, операция `parse.job`;
+  скриншот — `docs/screenshots/jaeger.png` (чек-лист — `docs/screenshots/README.md`).
 
 ## 7. Итоги: до / после
 
